@@ -8,7 +8,13 @@ const Model = require("./model/model");
 
 const mongoString = process.env.DATABASE_URL;
 
-mongoose.connect(mongoString);
+mongoose.connect(mongoString, {
+    useNewUrlParser: true,
+    useUnifiedTopology: true,
+    maxPoolSize: 10,
+    serverSelectionTimeoutMS: 5000,
+    socketTimeoutMS: 45000,
+});
 const database = mongoose.connection;
 
 database.on("error", (error) => {
@@ -25,8 +31,6 @@ const app = express();
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
-
-const dataToSave = {};
 
 const atCredentials = {
     apiKey: process.env.AT_SANDBOX_APIKEY,
@@ -64,9 +68,8 @@ menu.state('register', {
 
 menu.state('register.tickets', {
     run: () => {
-        let name = menu.val;
-        dataToSave.name = name;
-        console.log(dataToSave);
+        // Store name in session instead of global variable
+        menu.session.set('name', menu.val);
         menu.con('How many tickets would you like to reserve?');
     },
     next: {
@@ -77,26 +80,38 @@ menu.state('register.tickets', {
 
 menu.state('end', {
     run: async () => {
-        let tickets = menu.val;
-        dataToSave.tickets = tickets;
-        console.log(dataToSave);
+        try {
+            // Retrieve data from session
+            const name = menu.session.get('name');
+            const tickets = parseInt(menu.val, 10);
 
-        // Save the data
+            // Validate input
+            if (!name || isNaN(tickets) || tickets <= 0) {
+                menu.end('Invalid input. Please try again.');
+                return;
+            }
 
-        const data = new Model({
-            name: dataToSave.name,
-            tickets: dataToSave.tickets
-        });
+            // Save the data
+            const data = new Model({
+                name: name,
+                tickets: tickets
+            });
 
-        const dataSaved = await data.save();
+            await data.save();
 
-        const options = {
-            to: menu.args.phoneNumber,
-            message: `Hi ${dataToSave.name}, we've reserved ${dataToSave.tickets} tickets for you.`
+            // Send SMS notification
+            const options = {
+                to: menu.args.phoneNumber,
+                message: `Hi ${name}, we've reserved ${tickets} ticket(s) for you.`
+            };
+
+            await sms.send(options);
+
+            menu.end('Awesome! We have your tickets reserved. Sending a confirmation text shortly.');
+        } catch (error) {
+            console.error('Error processing registration:', error);
+            menu.end('Sorry, an error occurred. Please try again later.');
         }
-        await sms.send(options);
-
-        menu.end('Awesome! We have your tickets reserved. Sending a confirmation text shortly.');
     }
 });
 
@@ -114,7 +129,24 @@ app.post('/ussd', (req, res)=>{
     });
 });
 
+// Global error handling middleware
+app.use((err, req, res, next) => {
+    console.error('Error:', err);
+    res.status(err.status || 500).json({
+        message: err.message || 'Internal Server Error',
+        ...(process.env.NODE_ENV === 'development' && { stack: err.stack })
+    });
+});
 
-app.listen(3000, () => {
-    console.log("What's popping? We're connected");
+// 404 handler
+app.use((req, res) => {
+    res.status(404).json({
+        message: 'Route not found'
+    });
+});
+
+const PORT = process.env.PORT || 3000;
+
+app.listen(PORT, () => {
+    console.log(`Server running on port ${PORT}`);
 });
